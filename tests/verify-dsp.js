@@ -290,5 +290,50 @@ function check(name, cond, detail) {
     );
   }
 
+  // 11. Trained ZERODAY-Net v2 Neural Brain (166k params, 16 Venues, Dynamic Per-Song & Per-Venue Adaptation)
+  {
+    const brainPath = path.resolve(__dirname, '..', 'dsp', 'zeroday-brain-v2.json');
+    const brainJson = JSON.parse(fs.readFileSync(brainPath, 'utf8'));
+    const loaded = Controller.loadNeuralBrainWeights(brainJson);
+    check(
+      'ZERODAY-Net v2 Neural Brain Load & Base64 Unpack',
+      loaded && Controller.getNeuralBrainInfo().venuesCount === 16,
+      `Loaded ${brainJson.version} (Val Loss ${brainJson.best_val_loss}, 16 Venues)`
+    );
+
+    const fsRate = 48000;
+    const n = fsRate * 2;
+    const songL = new Float32Array(n), songR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / fsRate;
+      songL[i] = 0.22 * Math.sin(2 * Math.PI * 70 * t) + 0.16 * Math.sin(2 * Math.PI * 320 * t) + 0.08 * Math.sin(2 * Math.PI * 6200 * t);
+      songR[i] = 0.22 * Math.sin(2 * Math.PI * 70 * t + 1.1) + 0.14 * Math.sin(2 * Math.PI * 320 * t) + 0.08 * Math.cos(2 * Math.PI * 6200 * t);
+    }
+
+    const t0 = Date.now();
+    const resSpotify = Controller.solveClosedLoopMaster(songL, songR, fsRate, { genreKey: 'auto', platformKey: 'spotify', maskMarginDb: -4.5 });
+    const resPhone   = Controller.solveClosedLoopMaster(songL, songR, fsRate, { genreKey: 'auto', platformKey: 'tiktok_phone', maskMarginDb: -4.5 });
+    const resCar     = Controller.solveClosedLoopMaster(songL, songR, fsRate, { genreKey: 'auto', platformKey: 'car_audio', maskMarginDb: -4.5 });
+    const resPA      = Controller.solveClosedLoopMaster(songL, songR, fsRate, { genreKey: 'auto', platformKey: 'club_pa', maskMarginDb: -4.5 });
+    const resPodcast = Controller.solveClosedLoopMaster(songL, songR, fsRate, { genreKey: 'auto', platformKey: 'podcast_voice', maskMarginDb: -4.5 });
+    const msTotal = Date.now() - t0;
+
+    // Verify neural model genuinely outputs DIFFERENT venue-tailored DSP settings across venues!
+    const monoDiff = resPA.appliedParams.monoCutoffHz !== resSpotify.appliedParams.monoCutoffHz ||
+                     resPodcast.appliedParams.eqSubDb !== resPA.appliedParams.eqSubDb ||
+                     resPhone.appliedParams.eqPresenceDb !== resCar.appliedParams.eqPresenceDb;
+    const lufsAccurate =
+      Math.abs(resSpotify.outputEval.integratedLufs - (-14.0)) <= 0.35 &&
+      Math.abs(resPhone.outputEval.integratedLufs - (-13.0)) <= 0.35 &&
+      Math.abs(resCar.outputEval.integratedLufs - (-11.0)) <= 0.35 &&
+      Math.abs(resPodcast.outputEval.integratedLufs - (-16.0)) <= 0.35;
+
+    check(
+      'ZERODAY-Net v2 Multi-Venue Dynamic Mastering & BS.1770-5 Compliance',
+      resSpotify.usedNeuralBrain && monoDiff && lufsAccurate && resSpotify.outputEval.truePeakDbtp <= -0.95,
+      `Spotify ${resSpotify.outputEval.integratedLufs.toFixed(1)}, Phone ${resPhone.outputEval.integratedLufs.toFixed(1)}, Car ${resCar.outputEval.integratedLufs.toFixed(1)}, PA ${resPA.outputEval.integratedLufs.toFixed(1)} LUFS | Artifact=${Math.round(resSpotify.aiArtifactScore*100)}% (${msTotal}ms for 5 venues)`
+    );
+  }
+
   console.log(`\n🎉 ALL ${passed} ENGINEERING & MATHEMATICAL VERIFICATION CHECKS PASSED!`);
 })();

@@ -165,18 +165,20 @@
   const { clamp } = Primitives;
   const GENRE_PROFILES = Controller.GENRE_PROFILES;
 
-  const PLATFORM_TARGETS = {
-    spotify:  { name: 'Spotify', lufs: -14.0, tp: -1.0 },
-    youtube:  { name: 'YouTube', lufs: -14.0, tp: -1.0 },
-    facebook: { name: 'Facebook / Reels', lufs: -14.0, tp: -1.0 },
-    tiktok:   { name: 'TikTok', lufs: -13.0, tp: -1.0 },
-    tidal:    { name: 'Tidal / Amazon', lufs: -14.0, tp: -1.0 },
-    apple:    { name: 'Apple Music (ADM)', lufs: -16.0, tp: -1.0 },
-    ebu:      { name: 'Broadcast EBU R128', lufs: -23.0, tp: -1.0 },
-    atsc:     { name: 'Broadcast ATSC A/85', lufs: -24.0, tp: -2.0 },
-    club:     { name: 'Club / DJ Master', lufs: -7.0, tp: -0.1 },
-    cd:       { name: 'CD / Direct Sale', lufs: -8.0, tp: -0.3 }
-  };
+  // Auto-load bundled ZERODAY-Net v2 neural brain weights (if present in build)
+  if (window.ZERODAY_BRAIN_V2) {
+    Controller.loadNeuralBrainWeights(window.ZERODAY_BRAIN_V2);
+  }
+
+  // Build 16-Venue lookup map (plus legacy alias keys) from Controller.VENUE_TARGETS
+  const PLATFORM_TARGETS = {};
+  Controller.VENUE_TARGETS.forEach(v => {
+    PLATFORM_TARGETS[v.id] = { name: v.name, lufs: v.lufs, tp: v.tp, lra: v.lra, note: v.note };
+  });
+  Object.keys(Controller.VENUE_ALIASES).forEach(alias => {
+    const canon = Controller.VENUE_ALIASES[alias];
+    if (PLATFORM_TARGETS[canon]) PLATFORM_TARGETS[alias] = PLATFORM_TARGETS[canon];
+  });
 
   const EXPORT_FORMATS = {
     mp3_320_44k: {
@@ -887,6 +889,7 @@
 
       const solved = Controller.solveClosedLoopMaster(srcPcm.chL, srcPcm.chR, srcPcm.sampleRate, {
         genreKey,
+        platformKey: state.targetPlatform,
         targetLufs: plat.lufs,
         targetTp: plat.tp,
         maskMarginDb
@@ -919,18 +922,21 @@
       state.hasMasteredOnce = true;
 
       const pushVal = solved.appliedParams.macroPushDb;
+      const brainTag = solved.usedNeuralBrain ? '🧠 ZERODAY-Net v2 Neural AI' : 'Perceptual Solver';
+      const artPct = Math.round((solved.aiArtifactScore || 0) * 100);
       if (solved.budgetConstrained) {
         headline.textContent =
-          `✓ มาสเตอร์สำเร็จ (${genreObj.label} → ${plat.name}) · ปกป้อง Transient ภายใต้งบ GR ≤ ${solved.grBudgetDb.toFixed(1)} dB`;
+          `✓ ${brainTag} มาสเตอร์สำเร็จ (${plat.name}) · ปกป้อง Transient ภายใต้งบ GR ≤ ${solved.grBudgetDb.toFixed(1)} dB`;
       } else {
         headline.textContent =
-          `✓ มาสเตอร์แบบ Closed-Loop สำเร็จ (${genreObj.label} → ${plat.name} แม่นยำตามมาตรฐาน BS.1770-5)`;
+          `✓ ${brainTag} ปรับเฉพาะเพลงนี้สำเร็จ (${genreObj.label} → ${plat.name} · BS.1770-5)`;
       }
 
       metricsEl.innerHTML = `
         <span>In: ${solved.inputScan.integratedLufs.toFixed(1)} LUFS</span>
         <span>→ Out: ${solved.outputEval.integratedLufs.toFixed(1)} LUFS</span>
         <span>Push: ${pushVal >= 0 ? '+' : ''}${pushVal.toFixed(1)} dB (q_t=${solved.appliedParams.safetyQ.toFixed(2)})</span>
+        <span>AI Artifact: ${artPct}%</span>
         <span>8x TP: ${solved.outputEval.truePeakDbtp.toFixed(2)} dBTP</span>
         <span>p99 GR: ${solved.outputEval.p99GrDb.toFixed(1)} dB</span>
       `;
@@ -1308,23 +1314,27 @@
   bindRotaryDrag('knobWidthVis', 'rngStereoWidth');
 
   function applyPlatformTarget(platKey) {
-    const pt = PLATFORM_TARGETS[platKey];
+    const resolved = Controller.resolveVenue(platKey);
+    const canonKey = resolved.venue.id;
+    const pt = PLATFORM_TARGETS[canonKey];
     if (!pt) return;
-    state.targetPlatform = platKey;
+    state.targetPlatform = canonKey;
     state.targetLufs = pt.lufs;
     document.getElementById('rngTpCeiling').value = pt.tp;
     const sel = document.getElementById('selQuickPlatform');
-    if ([...sel.options].some(o => o.value === platKey)) sel.value = platKey;
+    if ([...sel.options].some(o => o.value === canonKey)) sel.value = canonKey;
 
     document.querySelectorAll('.plat-chip[data-quick-plat]').forEach(chip => {
-      const isMatch = chip.dataset.quickPlat === platKey;
+      const chipCanon = Controller.resolveVenue(chip.dataset.quickPlat).venue.id;
+      const isMatch = chipCanon === canonKey;
       chip.classList.toggle('active', isMatch);
       const led = chip.querySelector('.led');
       if (led) led.classList.toggle('on', isMatch);
     });
 
     document.querySelectorAll('#tblPlatforms tr.clickable-row').forEach(row => {
-      row.classList.toggle('selected-row', row.dataset.plat === platKey);
+      const rowCanon = Controller.resolveVenue(row.dataset.plat).venue.id;
+      row.classList.toggle('selected-row', rowCanon === canonKey);
     });
     syncAllParameters();
     refreshAntigravitySpecTxt();
